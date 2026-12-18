@@ -34,6 +34,9 @@ public class LuaLoader implements JavaFunction, CoronaRuntimeListener {
 	// and network.upload() are called.
 	private NetworkRequest fNetworkRequest = null;
 
+	// Implements network.setStatusListener()
+	private NetworkSetStatusListener fStatusListener = null;
+
 	// Reference to the last active Corona runtime task dispatcher.
 	private CoronaRuntimeTaskDispatcher fRuntimeTaskDispatcher = null;
 
@@ -54,16 +57,25 @@ public class LuaLoader implements JavaFunction, CoronaRuntimeListener {
 		NetworkRequest.debug("LuaLoader invoke - luaState: %s", Integer.toHexString(System.identityHashCode(L)));
 
 		this.fNetworkRequest = new NetworkRequest(this);
+		if (this.fStatusListener != null) {
+			this.fStatusListener.reset();
+		}
+		this.fStatusListener = new NetworkSetStatusListener(this);
 
 		// Add functions to library
 		NamedJavaFunction[] luaFunctions = new NamedJavaFunction[] {
 			this.fNetworkRequest,
 			new NetworkCancel(this),
 			new NetworkGetConnectionStatus(this),
+			this.fStatusListener,
 		};
 
 		String libName = L.toString( 1 );
 		L.register(libName, luaFunctions);
+
+		// network.setStatusListener() works here
+		L.pushBoolean(true);
+		L.setField(-2, "canDetectNetworkStatusChanges");
 
 		// Load our Lua helper code (must be done after plugin loaded, since we are adding to the "network" module)
 		//
@@ -147,6 +159,9 @@ public class LuaLoader implements JavaFunction, CoronaRuntimeListener {
 	{
 		NetworkRequest.debug("onExiting");
 		this.fNetworkRequest.abortOpenConnections( runtime );
+		if (this.fStatusListener != null) {
+			this.fStatusListener.reset();
+		}
 	}
 
 	/**

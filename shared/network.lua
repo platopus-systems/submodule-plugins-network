@@ -199,9 +199,12 @@ end
 -- Default is false. Since 'nil' evaluates to false, we don't need to explicitly set it.
 
 -- network.setStatusListener()
--- Default implementation is a no-op
-function lib.setStatusListener()
-	print( "WARNING: network.setStatusListener() is not supported on this platform" )
+-- Default implementation is a no-op. Platforms that have their own keep it (on Android it is already
+-- in place when this file runs).
+if not lib.setStatusListener then
+	function lib.setStatusListener()
+		print( "WARNING: network.setStatusListener() is not supported on this platform" )
+	end
 end
 
 return lib

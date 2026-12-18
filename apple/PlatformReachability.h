@@ -18,9 +18,25 @@
 // ----------------------------------------------------------------------------
 
 struct lua_State;
-	
+
 // ----------------------------------------------------------------------------
-	
+
+// Device connection type and Wi-Fi signal, for network.getConnectionStatus() and networkStatus events.
+// Network.framework (connection type) and CoreWLAN (Mac Wi-Fi signal) are looked up at run time,
+// so no project or link settings change.
+
+// Posted on the main thread when the connection type changes (Ethernet, Wi-Fi, mobile data or none).
+extern NSString * const CoronaConnectionTypeDidChangeNotification;
+
+// "ethernet", "wifi", "mobile", "none", or NULL when unknown.
+const char* CoronaGetConnectionType();
+
+// Sets connectionType, wifiSignal (dBm) and wifiStrength (bars 0-4) in the table at tableIndex.
+// Wi-Fi values are only known on the Mac, and only while Wi-Fi is the connection in use; otherwise nil.
+void CoronaSetConnectionFields( lua_State *L, int tableIndex );
+
+// ----------------------------------------------------------------------------
+
 class PlatformReachability
 {
 	public:
@@ -60,10 +76,14 @@ class PlatformReachability
 		virtual void InvokeCallback() const;
 
 	protected:
-	
+
 		lua_State *	 fLuaState;
 		CoronaLuaRef fListenerRef;
 		NSString *   fAddress;
+
+	private:
+		// What the last event said, so a callback that changes nothing the event reports sends nothing
+		mutable NSString * fLastDispatched;
 };
 
 // ----------------------------------------------------------------------------

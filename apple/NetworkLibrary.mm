@@ -389,7 +389,7 @@ NetworkLibrary::getConnectionStatus( lua_State *L )
 	isMobile = (flags & kSCNetworkReachabilityFlagsIsWWAN);
 #endif
 
-	lua_createtable(L, 0, 2);
+	lua_createtable(L, 0, 5);
 	int luaTableStackIndex = lua_gettop(L);
 	
 	lua_pushboolean(L, isConnected);
@@ -397,6 +397,9 @@ NetworkLibrary::getConnectionStatus( lua_State *L )
 	
 	lua_pushboolean(L, isMobile);
 	lua_setfield(L, luaTableStackIndex, "isMobile");
+
+	// connectionType ("ethernet", "wifi", "mobile" or "none"); wifiSignal and wifiStrength on the Mac
+	CoronaSetConnectionFields(L, luaTableStackIndex);
 	
 	return 1;
 }

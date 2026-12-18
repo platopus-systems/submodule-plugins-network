@@ -23,8 +23,22 @@
 
 CORONA_EXPORT int CoronaPluginLuaLoad_network(lua_State *);
 
+// (NetworkLibrary.h leaves namespace Corona open, so this file's code is in it)
+
+// The library that receives the browser's online/offline events (one per app)
+static NetworkLibrary *sStatusLibrary = NULL;
+
 extern "C"
 {
+	// Called from JavaScript when the browser goes online or offline, and once after a listener is set
+	void EMSCRIPTEN_KEEPALIVE jsNetworkStatusChanged()
+	{
+		if (sStatusLibrary)
+		{
+			sStatusLibrary->DispatchStatusEvents();
+		}
+	}
+
 #ifdef WIN32
 	int jsNetworkRequest(const char* url, const char* method, const char* headers, const unsigned char* buf, int buflen, bool progress, NetworkRequestParameters* request) { return 0; }
 #else
@@ -99,10 +113,15 @@ const char NetworkLibrary::kEvent[] = "networkLibraryEvent";
 NetworkLibrary::NetworkLibrary()
 {
 	fSystemEventListener = LUA_REFNIL;
+	fLuaState = NULL;
 }
 
 NetworkLibrary::~NetworkLibrary()
 {
+	if (sStatusLibrary == this)
+	{
+		sStatusLibrary = NULL;
+	}
 }
 
 // CoronaRuntimeListener
@@ -124,6 +143,7 @@ void		NetworkLibrary::onResumed(lua_State *L)
 void		NetworkLibrary::onExiting(lua_State *L)
 {
 	fSystemEventListener = NetworkLibrary::RemoveSystemEventListener(L, fSystemEventListener);
+	RemoveStatusListeners();
 
 	// todo
 	//		AbortAllRequests();
@@ -146,12 +166,14 @@ int		NetworkLibrary::Open(lua_State *L)
 		{"request_native", request},
 		{"cancel", cancel},
 		{"getConnectionStatus", getConnectionStatus},
+		{"setStatusListener", setStatusListener},
 
 		{NULL, NULL}
 	};
 
 	// Set library as upvalue for each library function
 	Self *library = new Self;
+	library->fLuaState = L;
 
 	library->fSystemEventListener = NetworkLibrary::AddSystemEventListener(L, library);
 
@@ -164,7 +186,16 @@ int		NetworkLibrary::Open(lua_State *L)
 	// Leave "library" on top of stack
 	// Set library as upvalue for each library function
 	lua_CFunction factory = Corona::Lua::Open < CoronaPluginLuaLoad_network > ;
-	return CoronaLibraryNewWithFactory(L, factory, kVTable, library);
+	int result = CoronaLibraryNewWithFactory(L, factory, kVTable, library);
+
+	if (result > 0)
+	{
+		// network.canDetectNetworkStatusChanges
+		lua_pushcclosure(L, ValueForKey, 0);
+		CoronaLibrarySetExtension(L, -2);
+	}
+
+	return result;
 }
 
 int
@@ -172,6 +203,7 @@ NetworkLibrary::Finalizer(lua_State *L)
 {
 	Self *library = (Self *)CoronaLuaToUserdata(L, 1);
 
+	library->RemoveStatusListeners();
 	delete library;
 
 	return 0;
@@ -191,7 +223,12 @@ int	NetworkLibrary::ValueForKey(lua_State *L)
 	const char *key = lua_tostring(L, 2);
 	if (key)
 	{
-		// if ( 0 == strcmp( key, "propertyName" ) )
+		if (0 == strcmp(key, "canDetectNetworkStatusChanges"))
+		{
+			// The browser reports going online and offline
+			lua_pushboolean(L, 1);
+			result = 1;
+		}
 	}
 
 	return result;
@@ -261,12 +298,25 @@ int	NetworkLibrary::cancel(lua_State *L)
 	return 1;
 }
 
+bool	NetworkLibrary::IsOnline()
+{
+#ifdef EMSCRIPTEN
+	// The browser's online state. A browser can say "online" with no internet (e.g. a LAN with no
+	// way out), but "offline" is reliable.
+	return 0 != EM_ASM_INT({
+		return (typeof navigator === 'undefined' || navigator.onLine !== false) ? 1 : 0;
+	});
+#else
+	return true;
+#endif
+}
+
 // [Lua] network.getConnectionStatus( )
+// The browser only says online or offline: connectionType and the Wi-Fi values are left out (nil).
 int		NetworkLibrary::getConnectionStatus(lua_State *L)
 {
-	//		DWORD connectionFlags = WinInetConnectivity::getConnectedState();
-	bool isMobile = false; // fixme, (connectionFlags & INET_CONNECTION_MODEM) != 0;
-	bool isConnected = true; // fixme, isMobile || ((connectionFlags & INET_CONNECTION_LAN) != 0);
+	bool isMobile = false; // Browsers don't say
+	bool isConnected = IsOnline();
 
 	lua_createtable(L, 0, 2);
 	int luaTableStackIndex = lua_gettop(L);
@@ -277,6 +327,119 @@ int		NetworkLibrary::getConnectionStatus(lua_State *L)
 	lua_pushboolean(L, isMobile);
 	lua_setfield(L, luaTableStackIndex, "isMobile");
 	return 1;
+}
+
+// [Lua] network.setStatusListener( hostName, listener )
+// Calls listener with a networkStatus event when the browser goes online or offline (and once after
+// it is set). Only event.address and event.isReachable are known in a browser; the host isn't checked.
+int		NetworkLibrary::setStatusListener(lua_State *L)
+{
+	Self *library = NetworkLibrary::ToLibrary(L);
+
+	if (LUA_TSTRING != lua_type(L, 1))
+	{
+		CoronaLuaError(L, "First argument to network.setStatusListener() should be a host name string");
+		return 0;
+	}
+	std::string host = lua_tostring(L, 1);
+
+	std::map< std::string, StatusListener >::iterator it = library->fStatusListeners.find(host);
+	if (lua_isnoneornil(L, 2))
+	{
+		if (it != library->fStatusListeners.end())
+		{
+			CoronaLuaDeleteRef(L, it->second.ref);
+			library->fStatusListeners.erase(it);
+		}
+		return 0;
+	}
+
+	if (!CoronaLuaIsListener(L, 2, "networkStatus"))
+	{
+		CoronaLuaError(L, "Second argument to network.setStatusListener(), if provided, must be a listener or nil");
+		return 0;
+	}
+
+	CoronaLuaRef ref = CoronaLuaNewRef(L, 2);
+	if (it != library->fStatusListeners.end())
+	{
+		// Same host: swap the listener, keep what it was last told
+		CoronaLuaDeleteRef(L, it->second.ref);
+		it->second.ref = ref;
+		return 0;
+	}
+
+	StatusListener listener;
+	listener.ref = ref;
+	listener.lastOnline = -1;
+	library->fStatusListeners[host] = listener;
+
+#ifdef EMSCRIPTEN
+	if (sStatusLibrary != library)
+	{
+		sStatusLibrary = library;
+		EM_ASM({
+			if (typeof window !== 'undefined' && !Module.coronaNetworkStatusWatched) {
+				Module.coronaNetworkStatusWatched = true;
+				window.addEventListener('online', function() { _jsNetworkStatusChanged(); });
+				window.addEventListener('offline', function() { _jsNetworkStatusChanged(); });
+			}
+		});
+	}
+
+	// The first event, once this call has returned
+	EM_ASM({
+		setTimeout(function() { _jsNetworkStatusChanged(); }, 0);
+	});
+#endif
+
+	return 0;
+}
+
+void	NetworkLibrary::DispatchStatusEvents()
+{
+	lua_State *L = fLuaState;
+	if (!L)
+	{
+		return;
+	}
+
+	int online = IsOnline() ? 1 : 0;
+
+	// Copy the hosts first: a listener may add or remove listeners
+	std::map< std::string, StatusListener > listeners = fStatusListeners;
+	for (std::map< std::string, StatusListener >::iterator it = listeners.begin(); it != listeners.end(); ++it)
+	{
+		std::map< std::string, StatusListener >::iterator current = fStatusListeners.find(it->first);
+		if (current == fStatusListeners.end() || current->second.lastOnline == online)
+		{
+			continue;
+		}
+		current->second.lastOnline = online;
+
+		CoronaLuaNewEvent(L, "networkStatus");
+		lua_pushstring(L, it->first.c_str());
+		lua_setfield(L, -2, "address");
+		lua_pushboolean(L, online);
+		lua_setfield(L, -2, "isReachable");
+		CoronaLuaDispatchEvent(L, current->second.ref, 0);
+	}
+}
+
+void	NetworkLibrary::RemoveStatusListeners()
+{
+	if (fLuaState)
+	{
+		for (std::map< std::string, StatusListener >::iterator it = fStatusListeners.begin(); it != fStatusListeners.end(); ++it)
+		{
+			CoronaLuaDeleteRef(fLuaState, it->second.ref);
+		}
+	}
+	fStatusListeners.clear();
+	if (sStatusLibrary == this)
+	{
+		sStatusLibrary = NULL;
+	}
 }
 
 // This static method receives "system" event messages from Corona, at which point it determines the instance

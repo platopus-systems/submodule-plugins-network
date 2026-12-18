@@ -8,14 +8,8 @@
 //////////////////////////////////////////////////////////////////////////////
 package network;
 
-import com.ansca.corona.CoronaEnvironment;
-
-import android.content.Context;
-import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
-
 /**
- * Implements the network cancel() function in Lua.
+ * Implements the network getConnectionStatus() function in Lua.
  */
 public class NetworkGetConnectionStatus implements com.naef.jnlua.NamedJavaFunction 
 {
@@ -47,35 +41,20 @@ public class NetworkGetConnectionStatus implements com.naef.jnlua.NamedJavaFunct
 	@Override
 	public int invoke(com.naef.jnlua.LuaState luaState) 
 	{
-		boolean isConnected = false;
-		boolean isMobile = false;
-
-		// Fetch the application context.
-		android.content.Context context = com.ansca.corona.CoronaEnvironment.getApplicationContext();
-
-		// Throw an exception if this application does not have the following permission.
-		context.enforceCallingOrSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE, null);
-
 		// Fetch the device's network status.
-		ConnectivityManager cm = (ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
-		NetworkInfo activeNetwork = cm.getActiveNetworkInfo();
-		if ( null != activeNetwork )
-		{
-			isConnected = activeNetwork.isConnectedOrConnecting();
-			if ( isConnected )
-			{
-				isMobile = activeNetwork.getType() != ConnectivityManager.TYPE_WIFI;
-			}
-		}
-		NetworkRequest.debug("Is connected: %b, is mobile: %b", isConnected, isMobile);
+		// Throws an exception if this application does not have the ACCESS_NETWORK_STATE permission.
+		NetworkStatus status = NetworkStatus.read(com.ansca.corona.CoronaEnvironment.getApplicationContext());
+		NetworkRequest.debug("Is connected: %b, type: %s, Wi-Fi signal: %s", status.isConnected, status.connectionType, status.wifiSignal);
 
 		// Push the network status results back to Lua.
-		luaState.newTable(0, 2);
+		// isMobile is true only on mobile data (it used to be true for anything but Wi-Fi, Ethernet too).
+		luaState.newTable(0, 5);
 		int luaTableStackIndex = luaState.getTop();
-		luaState.pushBoolean(isConnected);
+		luaState.pushBoolean(status.isConnected);
 		luaState.setField(luaTableStackIndex, "isConnected");
-		luaState.pushBoolean(isMobile);
+		luaState.pushBoolean(status.isMobile());
 		luaState.setField(luaTableStackIndex, "isMobile");
+		status.setFields(luaState, luaTableStackIndex);
 		return 1;
 	}
 }

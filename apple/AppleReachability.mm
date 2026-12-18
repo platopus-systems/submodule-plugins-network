@@ -29,6 +29,8 @@ class AppleReachability;
 
 @property(nonatomic, assign) AppleReachability* networkReachability;
 - (void) reachabilityChanged:(NSNotification*)the_notification;
+- (void) connectionTypeChanged:(NSNotification*)the_notification;
+- (void) scheduleChangeCallback;
 - (void) invokeChangeCallback;
 - (void) invokeFirstTimeChangeCallbackIfNecessary;
 @end
@@ -52,7 +54,20 @@ class AppleReachability;
 {
 	DdgReachability* reach = [the_notification object];
 	NSParameterAssert([reach isKindOfClass:[DdgReachability class]]);
-	[self invokeChangeCallback];
+	[self scheduleChangeCallback];
+}
+
+- (void) connectionTypeChanged:(NSNotification*)the_notification
+{
+	[self scheduleChangeCallback];
+}
+
+// Reachability and the connection type are reported separately and a moment apart (going offline
+// changes both). Waiting a quarter of a second sends one event with both, rather than two.
+- (void) scheduleChangeCallback
+{
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(invokeChangeCallback) object:nil];
+	[self performSelector:@selector(invokeChangeCallback) withObject:nil afterDelay:0.25];
 }
 
 - (void) invokeFirstTimeChangeCallbackIfNecessary
@@ -129,6 +144,8 @@ AppleReachability::AppleReachability( lua_State* L, PlatformReachabilityType typ
     [reachabilityCallbackDelegate setNetworkReachability:this];
     
     [[NSNotificationCenter defaultCenter] addObserver:reachabilityCallbackDelegate selector:@selector(reachabilityChanged:) name:[DdgReachability reachabilityChangedNotificationKey] object:nil];
+    // Ethernet to Wi-Fi (and the like) doesn't always change reachability, so also watch the connection type
+    [[NSNotificationCenter defaultCenter] addObserver:reachabilityCallbackDelegate selector:@selector(connectionTypeChanged:) name:CoronaConnectionTypeDidChangeNotification object:nil];
     
 
     [networkReachability startNotifier];
@@ -148,6 +165,7 @@ AppleReachability::~AppleReachability()
     if ( reachabilityCallbackDelegate )
     {
         [[NSNotificationCenter defaultCenter] removeObserver:reachabilityCallbackDelegate];
+        [NSObject cancelPreviousPerformRequestsWithTarget:reachabilityCallbackDelegate];
     }
 
     // Then we'll destroy the objects (delegate first, since it references networkReachabiity)

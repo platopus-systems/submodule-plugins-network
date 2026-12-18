@@ -15,6 +15,9 @@
 #include "Rtt_EmscriptenContainer.h"
 #include "EmscriptenNetworkSupport.h"
 
+#include <map>
+#include <string>
+
 // This corresponds to the name of the library, e.g. [Lua] require "plugin.library"
 // where the '.' is replaced with '_'
 CORONA_EXPORT int luaopen_network(lua_State *L);
@@ -32,6 +35,15 @@ namespace Corona
 
 		int fSystemEventListener;
 
+		// network.setStatusListener(): the browser can only say online or offline
+		struct StatusListener
+		{
+			CoronaLuaRef ref;
+			int lastOnline; // -1 until the first event
+		};
+		lua_State *fLuaState;
+		std::map< std::string, StatusListener > fStatusListeners;
+
 		NetworkLibrary();
 		~NetworkLibrary();
 
@@ -42,6 +54,10 @@ namespace Corona
 		static int request(lua_State *L);
 		static int cancel(lua_State *L);
 		static int getConnectionStatus(lua_State *L);
+		static int setStatusListener(lua_State *L);
+		static bool IsOnline();
+		void DispatchStatusEvents();
+		void RemoveStatusListeners();
 		static int ProcessSystemEvent(lua_State *L);
 		static int AddSystemEventListener(lua_State *L, NetworkLibrary *networkLibrary);
 		static int RemoveSystemEventListener(lua_State *L, int systemEventListenerRef);
