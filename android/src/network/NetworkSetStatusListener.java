@@ -86,7 +86,9 @@ public class NetworkSetStatusListener implements com.naef.jnlua.NamedJavaFunctio
 	{
 		if (L.type(1) != com.naef.jnlua.LuaType.STRING)
 		{
-			throw new com.naef.jnlua.LuaRuntimeException("First argument to network.setStatusListener() should be a host name string");
+			// Logged, not raised, as on Apple
+			NetworkRequest.paramValidationFailure(L, "First argument to network.setStatusListener() should be a host name string");
+			return 0;
 		}
 		String host = L.toString(1);
 
@@ -109,7 +111,8 @@ public class NetworkSetStatusListener implements com.naef.jnlua.NamedJavaFunctio
 
 		if (!CoronaLua.isListener(L, 2, EVENT_NAME))
 		{
-			throw new com.naef.jnlua.LuaRuntimeException("Second argument to network.setStatusListener(), if provided, must be a listener or nil");
+			NetworkRequest.paramValidationFailure(L, "Second argument to network.setStatusListener(), if provided, must be a listener or nil");
+			return 0;
 		}
 
 		Context context = CoronaEnvironment.getApplicationContext();
